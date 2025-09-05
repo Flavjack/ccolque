@@ -1,0 +1,339 @@
+---
+title: "_Peronospora variabilis_ in quinoa"
+author: "Carla Colque Little, Flavio Lozano-Isla"
+format:
+  html:
+    toc: true
+    toc-location: left
+    number-sections: true
+    self-contained: true
+editor_options: 
+  chunk_output_type: console
+execute: 
+  warning: false
+  echo: true
+---
+
+```{r}
+#| label: setup
+
+source('https://inkaverse.com/setup.r')
+```
+
+# Base de datos
+
+> https://docs.google.com/spreadsheets/d/1X1XBEZX4VqY0Unmi6gFJ7eeq5GpvTXsnAXlIKoP0tpw/edit#gid=2044354944
+
+# Importar base de datos
+
+```{r}
+url <- "https://docs.google.com/spreadsheets/d/1X1XBEZX4VqY0Unmi6gFJ7eeq5GpvTXsnAXlIKoP0tpw/edit#gid=2044354944"
+
+gs <- as_sheets_id(url)
+
+fb <- gs %>% 
+  range_read("fb") 
+
+# design
+
+exp <- fb%>%
+  mutate(geno = case_when(
+    check == 0 ~ as.character(Accession)
+    , check == 1 ~ "check"
+  ), .after = check) %>% 
+  mutate(across(1:Row, as.factor)) %>% 
+  mutate(across(Plant_height , as.numeric)) %>% 
+  dplyr::select(1:Row, Plant_height, Severity, nleaves, Incidence)
+
+# one experiment
+
+spr <- fb %>%
+  mutate(geno = case_when(
+    check == 0 ~ as.character(Accession)
+    , check == 1 ~ "check"
+  ), .after = check) %>% 
+  mutate(across(1:Row, as.factor)) %>% 
+  mutate(across(Plant_height , as.numeric)) %>% 
+  dplyr::select(1:Row, Sporulation) %>% 
+  filter(Exp %in% "2")
+  
+# genotype
+
+ger <- fb %>% 
+  dplyr::select(1:Accession, germination) %>% 
+  drop_na(germination) %>% 
+  dplyr::select(geno = "Accession", germination)
+```
+
+# First stage: Augmented Design with entries as random effects and checks as fixed effects
+
+> Estimation of the BLUEs in the first stage
+
+Model: y ~ 0 + (1|Row) + (1|Column) + (1|Accession:check) + geno
+
+```{r}
+envs <- exp$Exp %>% levels()
+
+stgI_model <- 1:length(envs) %>% map(function(x) {
+  
+  trial <- envs[x]
+  
+  exp <- exp %>% 
+    filter(Exp %in% {{trial}}) 
+  
+  var <- match("Row", names(exp)) + 1
+  
+  var:length(exp) %>% map(function(y) { 
+    
+    trait <- names(exp)[y]
+    
+    # print(paste("##>", trial, ": ", trait, "<##"))
+    
+    exp %>% 
+        H2cal(trait = trait
+        , gen.name = "geno"
+        , rep.n = 2
+        , fixed.model = "0 + (1|Row) + (1|Column) + (1|Accession:check) + geno"
+        , random.model = "1 + (1|Row) + (1|Column) + (1|Accession:check) + (1|geno)"
+        , summary = T
+        , emmeans = F
+        , plot_diag = T
+        , outliers.rm = T
+        , trial = trial
+        )
+    
+      })
+})
+
+
+stgI_tabsmr <- 1:length(stgI_model) %>% map(function(x) {
+    1:length(stgI_model[[x]]) %>% map(function(y) {
+      stgI_model[[x]][[y]][["tabsmr"]] 
+      }) }) %>% bind_rows() 
+
+stgI_tabsmr %>%
+  web_table(digits = 2, caption = "Traits summary")
+
+stgI_blues <- 1:length(stgI_model) %>% map(function(x) {
+    1:length(stgI_model[[x]]) %>% map(function(y) {
+      stgI_model[[x]][[y]][["blues"]] %>% dplyr::select(!matches("smith.w"))
+      }) %>% Reduce(function(...) merge(..., all = TRUE
+                                        , by = c('trial', 'geno')), .)
+    }) %>% bind_rows() 
+
+stgI_blues %>%
+  web_table(caption = "BLUEs stage I")
+```
+
+# Second stage: combine two experiments
+
+> Estimation of the BLUPs for the second stage
+
+Model: y ~ 0 + (1|trial) + geno
+
+```{r}
+stgII_model <- ({
+  
+  3:length(stgI_blues) %>% map(function(x) { 
+  
+  trait <- names(stgI_blues)[x]
+  
+  # print(paste("##>", trial, ": ", trait, "<##"))
+  
+  stgI_blues %>% 
+    H2cal(trait = trait
+        , rep = 2
+        , gen.name = "geno"
+        , env.n = 2
+        , env.name = "trial"
+        , fixed.model = "0 + (1|trial) + geno"
+        , random.model = "1 + (1|trial) + (1|geno)"
+        , summary = T
+        , plot_diag = T
+        , emmeans = F
+        , outliers.rm = F
+        , trial = "met"
+        )
+  })
+  
+})
+
+stgII_tabsmr <- 1:length(stgII_model) %>% map(function(x) {
+      stgII_model[[x]][["tabsmr"]] 
+    }) %>% bind_rows()
+
+stgII_tabsmr %>% web_table(digits = 2, caption = "Traits summary")
+
+stgII_blues <- 1:length(stgII_model) %>% map(function(x) {
+
+      stgII_model[[x]][["blues"]] %>% dplyr::select(!matches("smith.w"))
+    
+      }) %>% Reduce(function(...) merge(..., all = TRUE, by = c('trial', 'geno')), .) %>% 
+  bind_rows() 
+
+stgII_blues %>% web_table(caption = "BLUEs  stage II")
+
+stgII_blups <- 1:length(stgII_model) %>% map(function(x) {
+
+      stgII_model[[x]][["blups"]] %>% dplyr::select(!matches("smith.w"))
+    
+      }) %>% Reduce(function(...) merge(..., all = TRUE, by = c('trial', 'geno')), .) %>% 
+  bind_rows() 
+
+stgII_blups %>% web_table(caption = "BLUPs  stage II")
+```
+
+# Sporulation
+
+```{r}
+spr_model <- spr %>% 
+  H2cal(trait = "Sporulation"
+        , gen.name = "geno"
+        , rep.n = 2
+        , fixed.model = "0 + (1|Row) + (1|Column) + (1|Accession:check) + geno"
+        , random.model = "1 + (1|Row) + (1|Column) + (1|Accession:check) + (1|geno)"
+        , summary = T
+        , emmeans = F
+        , plot_diag = T
+        , outliers.rm = T
+        )
+
+spr_tabsm <- spr_model$tabsmr
+
+spr_tabsm %>% 
+  web_table("Traits summary")
+  
+spr_blups <- spr_model$blups 
+
+spr_blups %>% 
+  web_table("Sporulation BLUPs")
+
+spr_blues <- spr_model$blues %>% 
+  dplyr::select(!c(smith.w)) 
+
+spr_blues %>% 
+  web_table("Sporulation BLUEs")
+```
+
+- BLUPs without genetic variance is better use the BLUEs
+
+## Merge all the data
+
+```{r}
+admeans_blue <- stgII_blups %>% 
+  merge(., spr_blues, all.x = T) %>% 
+  merge(., ger, all.x = T)
+
+admeans_blue %>% 
+  web_table("BLUEs")
+```
+
+# Sporulation
+
+```{r}
+spr_model <- spr %>% 
+  H2cal(trait = "Sporulation"
+        , gen.name = "geno"
+        , rep.n = 2
+        , fixed.model = "0 + (1|Row) + (1|Column) + (1|Accession:check) + geno"
+        , random.model = "1 + (1|Row) + (1|Column) + (1|Accession:check) + (1|geno)"
+        , summary = T
+        , emmeans = F
+        , plot_diag = T
+        , outliers.rm = T
+        )
+
+spr_tabsm <- spr_model$tabsmr
+
+spr_blups <- spr_model$blups 
+
+spr_blups %>% 
+  web_table("BLUPs")
+
+spr_blues <- spr_model$blues %>% 
+  dplyr::select(!c(smith.w)) 
+
+spr_blues %>% 
+  web_table("Sporulation BLUEs")
+```
+
+- BLUPs without genetic variance is better use the BLUEs
+
+## Merge all the data
+
+```{r}
+admeans_blups <- stgII_blups %>% 
+  merge(., spr_blues, all.x = T) %>% 
+  merge(., ger, all.x = T)
+
+admeans_blups %>% 
+  web_table("Adjusted Means")
+```
+
+# Correlación de variables
+
+```{r}
+# correlation
+
+png("manuscript/correlation.png",  width = 30 , height = 30, units = "cm", res = 300)
+
+  admeans_blups %>% 
+    dplyr::select(where(is.numeric)) %>% 
+    pairs.panels(hist.col="red"
+                 , pch = 21
+                 , method = "pearson"
+                 , stars = T
+                 , scale = F
+                 , lm = T
+    ) 
+  
+graphics.off()
+
+include_graphics("manuscript/correlation.png")
+```
+
+# Análisis de componentes principales (PCA)
+
+```{r}
+mv <- admeans_blups %>% 
+  dplyr::select(!trial) %>% 
+  column_to_rownames("geno") %>% 
+  PCA(scale.unit = T, graph = F)
+
+pcavar <- mv %>% 
+  plot.PCA(choix="var"
+           , title=""
+           , autoLab = "y"
+           ,  cex = 0.8
+           , shadowtext = T)
+
+pcaind <- mv %>% 
+  plot.PCA(choix="ind"
+           , habillage = 2
+           , title=""
+           , autoLab = "y"
+           , cex = 0.8
+           , shadowtext = T
+           , label = "ind"
+           )
+
+list(pcavar, pcaind) %>% 
+  plot_grid(plotlist = ., nrow = 1, labels = "AUTO"
+            , rel_heights = c(1, 1.1)
+            ) %>% 
+  ggsave2(plot = ., filename = "manuscript/pca.png"
+          , width = 35, height = 20, units = "cm")
+
+include_graphics("manuscript/pca.png")
+```
+
+
+# references
+
+- https://sites.google.com/site/mailaniladhikari/r-codes/augmented-designs
+- https://inkaverse.com/articles/heritability.html
+- https://inkaverse.com/articles/extra/stagewise.html
+- https://onlinelibrary.wiley.com/doi/abs/10.1002/9781119521358.ch3
+- https://link.springer.com/article/10.1007/s10681-007-9449-8
+- https://besjournals.onlinelibrary.wiley.com/doi/full/10.1111/2041-210X.13434
+
